@@ -1,0 +1,434 @@
+---
+title: "5 Papers Worth Reading — Week of December 18, 2026"
+author: "Hasan Goni"
+date: 2026-12-18
+categories: ["papers", "weekly-pick", "computer-vision", "VLM", "Benchmarks & Evaluation", "Vision-Language Models", "Auto-Labeling", "Reasoning & Agents"]
+image: "https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.29408.png"
+toc: true
+series:
+  name: "Paper of the Week"
+  number: 34
+paper-urls:
+  - https://huggingface.co/papers/2612.29408
+  - https://huggingface.co/papers/2612.26075
+  - https://huggingface.co/papers/2612.26190
+  - https://huggingface.co/papers/2612.23105
+  - https://huggingface.co/papers/2612.25282
+paper-topics:
+  - "Benchmarks & Evaluation"
+  - "Vision-Language Models"
+  - "Auto-Labeling"
+  - "Reasoning & Agents"
+  - "Reasoning & Agents"
+format:
+  html: default
+---
+
+:::{.callout-tip}
+This post is part of the [Paper of the Week](index.qmd) series — a handful of papers a week, picked and explained for my own semiconductor CV/VLM work.
+:::
+
+This week I scanned 140 candidates from arXiv and HF Daily Papers and picked 5 worth writing up in full — same format as always: one-sentence version, ELI5, then the full data-scientist breakdown with a code sketch and an honest read on whether it's actually useful for what I'm building.
+
+## 1. AutoCV-Bench: Can Frontier Models Autonomously Solve Computer Vision Problems?
+
+[https://huggingface.co/papers/2612.29408](https://huggingface.co/papers/2612.29408) · _Directly evaluates whether frontier models can autonomously build deployable vision systems on precision-demanding tasks, which maps closely to using VLMs for industrial defect detection and auto-label verification pipelines._ · **Benchmarks & Evaluation**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-18/01-autocv-bench-can-frontier-models-autonom.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+A 46-problem benchmark that tests whether frontier models can autonomously build end-to-end computer vision systems — not just answer questions about images — and finds they match human expert references on average, though which model wins depends heavily on whether it's driving or being driven.
+
+### Explain It Like I'm 5
+
+Imagine you have a robot that's really good at following instructions but has never built anything before. You give it a pile of LEGO bricks and say "build me a house with a red door." The paper asks: can the robot actually do that? Not just say what a house looks like, but pick the right bricks, snap them together, and hand you something that stands up. They gave the robot 46 different building challenges — houses, cars, bridges — and compared how well it did against what a human builder would make. The twist is that sometimes the robot works alone, and sometimes a human coach tells it which brick to grab next. The robot did surprisingly well, but it was a different robot depending on who was holding the instruction sheet.
+
+### Jargon Buster
+
+- **AutoCV-Bench** — A benchmark of 46 application-level computer vision problems spanning six domains, designed to test end-to-end system construction rather than single-step visual understanding.
+- **Independent CV Agent** — The evaluation setting where a frontier model handles the full pipeline — data loading, model selection, training, inference — without a human coding partner.
+- **CV Expert** — The alternative evaluation setting where a frontier model provides guidance and architectural decisions while a fixed, separate coding agent writes the actual implementation.
+- **Deployable vision system** — A complete, runnable vision pipeline (not just a model checkpoint) that meets practical constraints like compute budget and can process real inputs end-to-end.
+- **Human expert reference** — A solution produced by a domain expert for each benchmark problem, used as the target performance bar rather than a theoretical optimum.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Prior work evaluating frontier models on vision tasks focuses on perception — can the model classify this image, describe this scene, answer a VQA question. That's useful but misses the actual job most practitioners do: building a working vision system. The gap is that strong semantic understanding doesn't translate to reliable end-to-end engineering. A model might correctly identify a defect in a single image but fail to construct a pipeline that batches, preprocesses, segments, and scores thousands of images within a compute budget. Nobody had a systematic benchmark for this.
+
+**How does it solve it?**
+
+They built 46 problems across six CV domains (classification, detection, segmentation, etc.), each with diverse visual inputs, practical constraints (compute budgets, real-world messiness), and a human expert reference solution. Then they evaluate frontier models in two configurations: as an Independent CV Agent that does everything itself, or as a CV Expert that guides a fixed coding agent (separating reasoning from code generation). The key finding is that frontier models collectively reach human-reference performance on average, but the ranking of which model is best flips depending on the configuration — suggesting that the "agentic" framing matters as much as raw model capability.
+
+**Minimal code sketch**
+
+```python
+# Pseudocode: AutoCV-Bench evaluation loop
+from dataclasses import dataclass
+
+@dataclass
+class CVProblem:
+    domain: str  # e.g., "segmentation", "detection"
+    dataset_path: str
+    compute_budget_hours: float
+    human_reference_score: float
+    evaluation_metric: str
+
+def run_independent_agent(model, problem: CVProblem):
+    """Model handles full pipeline end-to-end."""
+    system = model.generate_system(
+        task_description=problem.domain,
+        constraints={"compute_hours": problem.compute_budget_hours}
+    )
+    # system is a full pipeline: preprocessing, model, inference, postprocessing
+    score = evaluate(system, dataset=problem.dataset_path)
+    return score
+
+def run_cv_expert_setting(expert_model, coding_agent, problem: CVProblem):
+    """Expert model guides; separate coding agent implements."""
+    plan = expert_model.plan_architecture(
+        task_description=problem.domain,
+        constraints={"compute_hours": problem.compute_budget_hours}
+    )
+    system = coding_agent.implement(plan)
+    score = evaluate(system, dataset=problem.dataset_path)
+    return score
+
+# Benchmark evaluation
+for problem in benchmark_problems:  # 46 problems across 6 domains
+    score_independent = run_independent_agent(model, problem)
+    score_expert = run_cv_expert_setting(model, fixed_coder, problem)
+    # Compare against human_reference_score
+```
+
+### Why This Matters For My Work
+
+This maps directly onto the auto-label verification and defect detection pipelines I build — the question of whether a VLM can autonomously construct a working inspection system (not just answer "is there a defect in this X-ray") is exactly the capability gap that matters when you're trying to reduce human-in-the-loop effort. The Independent CV Agent framing is essentially what I'd want from a system that takes a new casting product and stands up a segmentation + detection pipeline within a compute budget. That said, the benchmark's 46 problems are application-level but still curated; the real messiness of industrial data — domain shift between production lines, label noise from prior auto-labelers, edge cases that only show up at 3am — isn't captured here, so treat the human-reference parity as an upper bound on what's achievable in a controlled setting, not a guarantee for production.
+
+## 2. Harmonizing Past and Present: Streaming Video Understanding via Complementary On-Policy Self-Distillation
+
+[https://huggingface.co/papers/2612.26075](https://huggingface.co/papers/2612.26075) · _Proposes a concrete on-policy self-distillation method for streaming video understanding in MLLMs under fixed memory budgets, relevant to deploying small local VLMs on continuous inspection streams._ · **Vision-Language Models**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-18/02-harmonizing-past-and-present-streaming-v.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+The paper identifies that keeping raw visual history in a streaming video LLM helps long-term recall but actively hurts real-time perception, then resolves the conflict by distilling past frames into compact text captions while keeping only recent raw frames for fine-grained processing.
+
+### Explain It Like I'm 5
+
+Imagine you're watching a cartoon parade through a window and someone keeps asking you questions about it. If you try to remember every single float and person you've ever seen through that window, your brain gets so full of old stuff that you miss the one happening right now in front of you. But if you just write down short notes about the old stuff — like "giant balloon" or "dog in a costume" — and keep looking directly at what's happening now, you can answer questions about both the old and the new. That's basically what this paper does: it turns old video frames into little notes instead of keeping the actual pictures, so the model can still pay attention to what's happening right now.
+
+### Jargon Buster
+
+- **Streaming Video Understanding (SVU)** — the task of answering queries about an ongoing, unbounded video stream under a fixed memory budget; the core problem setting of this paper.
+- **On-Policy Self-Distillation** — a training method where the model generates its own intermediate representations and then learns to produce better ones, rather than being trained on external teacher outputs; used here to train the model to compress past video into useful captions.
+- **Complementary Input Representation** — the paper's proposed scheme of pairing compact clip captions (for past context) with raw recent frames (for present perception) as the model's visual input.
+- **Clip Captions** — short, dense text descriptions of a video segment; used as the compressed memory format that replaces raw historical frames.
+- **Fixed Memory Budget** — a hard constraint on how many visual tokens or frames the model can hold in context at once; the reason compression is necessary in the first place.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Streaming video understanding with MLLMs faces a fundamental tension: you need to retain information from the entire video history to answer long-range queries, but every token of historical visual context you keep dilutes the model's attention on the present moment. The paper shows this isn't just an engineering inconvenience — it's an intrinsic conflict. Models that naively retain all history (via compression, retrieval, or summarization) actually perform *worse* on real-time perception tasks than a simple sliding-window baseline that just looks at recent frames. Prior work treated this as a memory-efficiency problem (compress harder, retrieve better), but the paper reframes it as an information-type problem: raw pixels and semantic summaries serve different temporal roles and shouldn't compete for the same attention budget.
+
+**How does it solve it?**
+
+The fix is architectural and training-level: split the input into two complementary streams. Past context is represented as compact clip captions (a few tokens per segment, generated by the model itself), while the present window retains raw frames for fine-grained visual processing. The key training innovation is on-policy self-distillation: the model generates its own captions for past clips during training, then is fine-tuned to answer queries using those self-generated captions as context. This avoids distribution shift between training (where you might use a stronger model's captions) and inference (where the model must rely on its own). The result is that the model learns to trust and effectively use its own compressed summaries without needing raw historical frames.
+
+**Minimal code sketch**
+
+```python
+import torch
+from transformers import AutoModelForCausalLM, AutoProcessor
+
+# Assume a VLM with image + text input capability
+model = AutoModelForCausalLM.from_pretrained("your-vlm")
+processor = AutoProcessor.from_pretrained("your-vlm")
+
+def build_streaming_input(video_buffer, query, recent_window=4, caption_interval=30):
+    """Construct complementary input: captions for past, raw frames for recent."""
+    past_frames = video_buffer[:-recent_window]
+    recent_frames = video_buffer[-recent_window:]
+
+    # Phase 1: Generate clip captions for past segments (on-policy)
+    past_captions = []
+    for i in range(0, len(past_frames), caption_interval):
+        clip = past_frames[i:i+caption_interval]
+        caption_inputs = processor(images=clip, text="Describe this video clip:", return_tensors="pt")
+        with torch.no_grad():
+            caption_ids = model.generate(**caption_inputs, max_new_tokens=64)
+        past_captions.append(processor.decode(caption_ids[0], skip_special_tokens=True))
+
+    # Phase 2: Build final prompt with captions + recent frames + query
+    context_text = "\n".join(past_captions)
+    prompt = f"Video history summary:\n{context_text}\n\nCurrent frames attached.\n\nQuery: {query}"
+
+    inputs = processor(text=prompt, images=recent_frames, return_tensors="pt")
+    return inputs
+
+def on_policy_distillation_step(model, video_buffer, query, ground_truth, optimizer):
+    """Self-distillation: model generates its own captions, then trains on QA."""
+    # Generate captions on-policy (no teacher model)
+    inputs = build_streaming_input(video_buffer, query)
+
+    # Forward pass with QA loss
+    outputs = model(**inputs, labels=processor.tokenizer(ground_truth, return_tensors="pt").input_ids)
+    loss = outputs.loss
+
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad()
+
+    return loss.item()
+```
+
+### Why This Matters For My Work
+
+The direct connection is partial but the underlying insight transfers well. In industrial inspection streams — say, a continuous X-ray or casting surface feed — you often need both long-range context ("this defect type appeared 200 frames ago on the same batch") and fine-grained present perception ("is this current pixel cluster a crack or a texture artifact"). The complementary representation idea maps cleanly: compress historical inspection frames into defect-type summaries while keeping raw resolution on the current frame for segmentation-level analysis with SAM3 or similar. The on-policy self-distillation angle is also relevant if you're fine-tuning small local VLMs (LFM2-VL, Qwen3-VL) for auto-label verification — those models have tight context windows, and learning to trust their own compressed summaries of prior frames could let you handle longer inspection sequences without upgrading hardware. The gap is that this paper targets open-domain video QA, not pixel-precise defect localization, so you'd need to validate that caption-level compression doesn't discard spatial information your downstream segmentation head depends on.
+
+## 3. VideoFoundry: A Self-Evolving Agentic Data Engine for Scalable Video Collection and Annotation
+
+[https://huggingface.co/papers/2612.26190](https://huggingface.co/papers/2612.26190) · _Presents an agentic data engine for scalable video collection and annotation, directly applicable to automating defect-dataset construction and auto-label verification for casting/X-ray inspection._ · **Auto-Labeling**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-18/03-videofoundry-a-self-evolving-agentic-dat.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+VideoFoundry is a self-evolving agentic pipeline that automatically collects domain-relevant videos from YouTube and generates reliable annotations for them, closing the loop by using the target model's own feedback to iteratively improve both the video pool and the annotation quality.
+
+### Explain It Like I'm 5
+
+Imagine you want to teach a robot what broken toys look like, but you don't have any pictures of broken toys. So you send a helper to YouTube to find videos of kids playing with toys, and another helper to write down which toys are broken in each video. But the first time, the helpers aren't very good — they pick boring videos or write wrong labels. So you show the robot's answers back to the helpers and say, "See? You got this wrong. Try again, but better." The helpers get smarter each round because they learn from what the robot doesn't already know. After a few rounds, you have a big pile of good videos with correct labels, and you barely had to help.
+
+### Jargon Buster
+
+- **VideoFoundry** — The name of the system proposed in this paper; a self-evolving agentic data engine for automated video collection and annotation.
+- **VideoLLM (Video Large Language Model)** — A multimodal model that takes video (and often text) as input and produces language outputs like descriptions, answers, or annotations.
+- **Agentic pipeline** — A system where multiple LLM-based agents (each with a specific role) coordinate autonomously to complete a task, rather than a single model doing everything.
+- **Self-evolving** — The system uses feedback from the target model's performance to iteratively refine its own data collection and annotation strategies, improving over rounds without human re-engineering.
+- **Annotation policy** — The set of rules or prompts that govern how annotations (labels, captions, bounding boxes) are generated or quality-checked during the pipeline.
+- **Video pool** — The pre-collected set of candidate videos from which the pipeline draws for annotation; VideoFoundry replaces a static pool with an active collector.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Training VideoLLMs on a new domain (say, industrial inspection footage) requires a dataset of relevant videos with accurate annotations. The standard approach is manual labeling — expensive and slow. Recent agentic pipelines automate annotation but assume you already have a video pool and use fixed annotation policies that don't adapt based on what the target model actually struggles with. This means the pipeline can't self-correct: if the videos are off-distribution or the annotations are noisy in a way the model can't learn from, the pipeline just keeps producing garbage at scale.
+
+**How does it solve it?**
+
+VideoFoundry couples two agentic loops: a *video collector* that queries YouTube with evolving search strategies (guided by what the target model finds informative or uncertain about), and an *annotation engine* that generates and verifies labels using multiple LLM agents with role separation (annotator, critic, verifier). The key architectural choice is the feedback loop — after each round, the target VideoLLM is evaluated on the newly annotated data, and its failure cases feed back into both the collector's search strategy and the annotation engine's prompting. This is conceptually similar to active learning but applied at the data-engineering level: instead of selecting which samples to label, the system selects which *videos to find* and which *annotation strategies to use* based on model feedback.
+
+**Minimal code sketch**
+
+```python
+def video_foundry_loop(target_model, domain_keywords, rounds=5):
+    video_pool = []
+    annotation_prompts = base_prompts(domain_keywords)
+
+    for r in range(rounds):
+        # 1. Collector agent: retrieve videos based on current strategy
+        search_queries = collector_agent.generate_queries(
+            domain_keywords, 
+            existing_pool=video_pool,
+            model_weaknesses=weakness_report  # from last eval
+        )
+        new_videos = youtube_search(search_queries, top_k=50)
+        video_pool.extend(new_videos)
+
+        # 2. Annotation agents: label + critique + verify
+        annotations = []
+        for video in new_videos:
+            draft = annotator_agent.annotate(video, prompt=annotation_prompts)
+            critique = critic_agent.review(video, draft)
+            if critique.approved:
+                annotations.append((video, draft))
+            else:
+                # retry with revised prompt
+                revised = annotator_agent.annotate(video, prompt=critique.revised_prompt)
+                annotations.append((video, revised))
+
+        # 3. Evaluate target model on new annotations
+        eval_results = evaluate(target_model, annotations)
+        weakness_report = extract_weaknesses(eval_results)
+
+        # 4. Evolve annotation prompts based on failure patterns
+        annotation_prompts = prompt_evolver.refine(
+            current_prompts=annotation_prompts,
+            failure_cases=weakness_report.failures
+        )
+
+    return video_pool, annotations
+```
+
+### Why This Matters For My Work
+
+The core idea — using model feedback to drive data collection rather than relying on static pipelines — maps directly onto the defect-detection problem. In casting/X-ray inspection, labeled defect data is scarce and expensive to produce (often requiring metallurgist sign-off), and the failure modes of small VLMs like LFM2-VL or Qwen3-VL on specific defect types are highly domain-specific. VideoFoundry's loop structure could inspire a version where the system identifies which defect categories the model handles poorly, then actively sources or synthesizes more examples of those types and uses a verifier agent to auto-check label quality before they enter the training set. The direct applicability to video is partial — most of my inspection data is static X-ray images — but the self-evolving annotation-verification loop is architecture-agnostic and worth stealing for the auto-label-judging workflow.
+
+## 4. What Should a Planner Tell an Action Model? An Empirical Study of Context Conditioning in Vision-Language-Action Models
+
+[https://huggingface.co/papers/2612.23105](https://huggingface.co/papers/2612.23105) · _Studies what contextual information a VLM planner should pass to a downstream action model, informing how to structure VLM-to-specialist communication in defect detection and localization pipelines._ · **Reasoning & Agents**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-18/04-what-should-a-planner-tell-an-action-mod.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+A controlled ablation study that decomposes the text context a VLM planner sends to a VLA action model into four levels — perception, knowledge, memory, and prediction — and finds that only unobserved (non-visible) information actually helps, while visible details are dead weight the model encodes but ignores.
+
+### Explain It Like I'm 5
+
+Imagine you're telling your robot dog to fetch a red ball. You can say "the ball is red and round and sitting on the grass" — but the robot dog can already *see* all that! So telling it what it can already see is a waste of breath. What actually helps is telling it something it *can't* see, like "the ball is behind the couch." This paper tested a bunch of different things you could tell the robot and found that the useful stuff is always the hidden, surprising stuff — not the obvious stuff the robot already knows.
+
+### Jargon Buster
+
+- **VLM (Vision-Language Model)** — A model that takes images and text as input and produces text output; here it serves as the high-level planner that decides *what* to do.
+- **VLA (Vision-Language-Action Model)** — A model that takes images and text and outputs low-level motor actions (joint torques, end-effector poses); here it's the downstream executor that receives context from the VLM.
+- **Context Conditioning** — The practice of feeding auxiliary text alongside the visual observation to steer a model's behavior; the paper systematically varies what this text contains.
+- **Perception-level context** — Text describing what is *visible* in the current image (e.g., "there is a red mug on the table"); the paper finds this consistently fails to improve VLA performance.
+- **Knowledge-level context** — Text providing world knowledge not derivable from the image alone (e.g., "mugs are typically used for drinking"); one of the four decomposed context levels tested.
+- **Memory-level context** — Text recalling information from past observations or episodes (e.g., "you saw a similar mug on the left shelf last time"); tests whether episodic recall helps action selection.
+- **Prediction-level context** — Text describing expected future states or outcomes (e.g., "the mug will fall if you push it off the edge"); the highest-level context in the paper's taxonomy.
+- **Context ablation** — The experimental technique of varying exactly one context level at a time while holding everything else fixed, to isolate which type of text actually matters for downstream performance.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Prior work on augmenting VLA models with text context showed that adding text cues *can* help, but conflated multiple variables simultaneously — phrasing style, information content, training recipe changes — making it impossible to attribute gains to any single factor. If you're designing a pipeline where a VLM planner communicates with a specialist action model, you need to know *what kind* of information actually moves the needle, not just "more text helps sometimes."
+
+The gap is specifically about disentangling information type from presentation format. A practitioner might waste effort crafting rich perceptual descriptions ("the defect is a 2mm crack in the upper-left quadrant") when the model already has the image and extracts that itself. The paper asks: which *category* of supplementary information earns its token budget?
+
+**How does it solve it?**
+
+The authors define a four-level taxonomy of context (perception → knowledge → memory → prediction) and run controlled experiments across six VLA model families and three benchmarks, varying one context level at a time. The key finding is asymmetric: perception-level text (describing visible content) consistently *hurts* or does nothing, while knowledge, memory, and prediction-level text (encoding information *not* directly observable) provides measurable gains — but only when the model was trained with that context format. In other words, the VLA needs to have seen the context type during training for it to be useful at inference.
+
+A secondary finding is that VLAs encode all text regardless of usefulness — the model doesn't learn to filter out irrelevant context, it just doesn't use it. This means you can't rely on the model to ignore bad context; you have to actively provide the right kind.
+
+**Minimal code sketch**
+
+```python
+def build_context_for_vla(
+    observation: dict,
+    context_level: str,  # "perception" | "knowledge" | "memory" | "prediction"
+    vlm_planner_output: str,
+) -> str:
+    """Construct the text context passed from VLM planner to VLA executor."""
+    
+    if context_level == "perception":
+        # Describe what's visible — paper shows this is useless
+        context = describe_visible_objects(observation)
+        # e.g., "There is a crack in the upper-left region, 2mm wide."
+        
+    elif context_level == "knowledge":
+        # Provide world knowledge not in the image — this helps
+        context = retrieve_domain_knowledge(observation)
+        # e.g., "Cracks in castings propagate under thermal cycling."
+        
+    elif context_level == "memory":
+        # Recall from past episodes — this helps
+        context = retrieve_similar_past_cases(observation)
+        # e.g., "Similar defect found in batch 47 was classified reject."
+        
+    elif context_level == "prediction":
+        # Describe expected outcomes — this helps
+        context = predict_consequences(observation)
+        # e.g., "If unhandled, this defect will expand to 5mm within 3 cycles."
+    
+    # Compose final prompt (only if VLA was trained with this context format!)
+    prompt = f"{vlm_planner_output}\n[Context ({context_level}): {context}]"
+    return prompt
+
+# Key insight: context_level must match training distribution
+assert vla_model.training_context_levels is not None, \
+    "VLA was not trained with context conditioning — text will be ignored"
+```
+
+### Why This Matters For My Work
+
+The direct parallel is my auto-label verification pipeline: when a small VLM (LFM2-VL, Qwen3-VL) judges whether a SAM3 segmentation mask correctly localizes a casting defect, the "planner-to-executor" communication is essentially my prompt design for the judge model. This paper's finding that perceptual descriptions are redundant (the model already sees the image) but knowledge-level context helps suggests I should spend less prompt budget on describing what's visible in the X-ray and more on injecting domain knowledge — like what distinguishes a porosity void from a shrinkage defect, or what the acceptable tolerance is for a given casting class. The caveat is that my VLMs weren't trained with explicit context conditioning, so the gains here are speculative without fine-tuning; but the principle that "tell it what it can't see" is a useful heuristic for prompt engineering in defect detection regardless.
+
+## 5. RoVeRSI: Rolling-Verified Recursive Self-Improvement from Noisy Feedback in Batched Data Streams
+
+[https://huggingface.co/papers/2612.25282](https://huggingface.co/papers/2612.25282) · _Introduces rolling-verified recursive self-improvement from noisy feedback in batched streams, a technique directly transferable to iteratively improving auto-label quality and VLM judgment reliability in industrial settings._ · **Reasoning & Agents**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-18/05-roversi-rolling-verified-recursive-self.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+A method that lets AI agents iteratively improve their own configurations using noisy, incomplete feedback from everyday interactions — but only accepts changes that survive a rolling verification window, so the system doesn't drift into garbage while chasing bad signals.
+
+### Explain It Like I'm 5
+
+Imagine you have a robot that sorts blocks by color. Every day, kids tell the robot "that one's wrong!" but sometimes the kids are tired, or they're colorblind, or they're just joking. If the robot listens to every kid every time, it starts sorting blocks randomly. So instead, the robot keeps a little notebook. It only changes its sorting rule if the *same* mistake keeps showing up across many days — like a streak of "that's wrong" that keeps repeating. If a kid says something weird once, the robot shrugs. If five kids say it this week AND last week, the robot tries a new rule and watches to see if things actually get better.
+
+### Jargon Buster
+
+- **Recursive Self-Improvement (RSI)** — an agent modifies its own configuration or policy based on feedback about its own outputs, creating a loop where each iteration can inform the next.
+- **Rolling Verification** — a mechanism that only accepts a proposed change if it passes evaluation over a sliding window of recent examples, preventing single noisy signals from triggering a bad update.
+- **Noisy Feedback** — supervision signals that are incomplete, inconsistent, or outright wrong, as opposed to clean ground-truth labels.
+- **Batched Data Streams** — data arriving in sequential batches (not one sample at a time), where each batch may carry its own distribution shift or noise profile.
+- **Verification Window** — the fixed-size set of recent samples used to evaluate whether a candidate configuration change actually improves performance before committing to it.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Prior RSI work assumes you have a reliable evaluator — either a human annotator or a strong reward model — to judge whether a proposed self-modification is an improvement. In production, that evaluator is expensive or doesn't exist. The tempting alternative is to mine feedback from user interactions, logs, or downstream task performance, but these signals are noisy: incomplete coverage, contradictory labels, systematic biases. Existing RSI methods either ignore this noise (and overfit to spurious patterns) or require a clean held-out eval set that defeats the purpose of using cheap signals.
+
+The gap is a method that can iteratively self-improve from *unreliable* feedback without degrading — essentially, a robustness layer on top of the improvement loop.
+
+**How does it solve it?**
+
+The core idea is a rolling verification gate. The agent proposes a configuration change, but instead of accepting it immediately, it tests the change against a sliding window of recent interaction data. Only if the change improves (or at least doesn't degrade) performance across this window — which spans enough samples to average out individual noise — does the change get committed. This is conceptually similar to requiring statistical significance before a deployment, but applied to self-modification.
+
+The batched stream structure matters because it provides natural time boundaries for the verification windows. Each batch accumulates evidence; the agent doesn't react to a single bad label but waits for the window to fill. This also means the system can detect when the operating conditions shift (a new batch distribution looks different) and widen or reset windows accordingly.
+
+**Minimal code sketch**
+
+```python
+class RollingVerifiedRSI:
+    def __init__(self, agent, window_size=50, threshold=0.0):
+        self.agent = agent
+        self.window_size = window_size
+        self.threshold = threshold
+        self.feedback_buffer = deque(maxlen=window_size)
+        self.candidate_config = None
+
+    def observe(self, batch):
+        """Process a batch of (input, noisy_feedback) pairs."""
+        for x, noisy_label in batch:
+            self.feedback_buffer.append((x, noisy_label))
+
+        # Once window is full, evaluate candidate vs current
+        if len(self.feedback_buffer) == self.window_size:
+            if self.candidate_config is not None:
+                score_candidate = self._evaluate(self.candidate_config)
+                score_current = self._evaluate(self.agent.config)
+                if score_candidate - score_current > self.threshold:
+                    self.agent.config = self.candidate_config  # commit
+                    self.candidate_config = None
+                else:
+                    self.candidate_config = None  # reject, keep current
+
+    def propose_change(self):
+        """Agent proposes a new config based on accumulated feedback."""
+        self.candidate_config = self.agent.suggest_modification(
+            self.feedback_buffer
+        )
+
+    def _evaluate(self, config):
+        """Score a config against the current verification window."""
+        scores = []
+        for x, label in self.feedback_buffer:
+            pred = self.agent.predict(x, config=config)
+            scores.append(accuracy(pred, label))
+        return np.mean(scores)
+```
+
+### Why This Matters For My Work
+
+This maps directly onto the auto-label verification problem in my defect-detection pipelines. When I use a small VLM (say Qwen3-VL) to judge whether a segmentation mask from SAM3 actually covers the casting defect correctly, those judgments are noisy — the VLM hallucinates, misses subtle porosity, or flips inconsistently on borderline cases. A rolling-verification approach would let me iteratively tighten the VLM's prompting or fine-tuning recipe using its own past judgments as feedback, without requiring a human to re-label everything. The batched-stream framing also fits naturally: I process wafers or castings in lots, and each lot is a natural verification window for deciding whether a prompt change or LoRA update actually helped.
