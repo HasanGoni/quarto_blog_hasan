@@ -1,0 +1,457 @@
+---
+title: "5 Papers Worth Reading — Week of December 25, 2026"
+author: "Hasan Goni"
+date: 2026-12-25
+categories: ["papers", "weekly-pick", "computer-vision", "VLM", "Multimodal Learning", "Vision-Language Models", "Benchmarks & Evaluation"]
+image: "https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.32044.png"
+toc: true
+series:
+  name: "Paper of the Week"
+  number: 35
+paper-urls:
+  - https://huggingface.co/papers/2612.32044
+  - https://huggingface.co/papers/2612.32047
+  - https://huggingface.co/papers/2612.38897
+  - https://huggingface.co/papers/2612.38632
+  - https://huggingface.co/papers/2612.39846
+paper-topics:
+  - "Multimodal Learning"
+  - "Vision-Language Models"
+  - "Vision-Language Models"
+  - "Multimodal Learning"
+  - "Benchmarks & Evaluation"
+format:
+  html: default
+---
+
+:::{.callout-tip}
+This post is part of the [Paper of the Week](index.qmd) series — a handful of papers a week, picked and explained for my own semiconductor CV/VLM work.
+:::
+
+This week I scanned 140 candidates from arXiv and HF Daily Papers and picked 5 worth writing up in full — same format as always: one-sentence version, ELI5, then the full data-scientist breakdown with a code sketch and an honest read on whether it's actually useful for what I'm building.
+
+## 1. Concentrated Gradients Amplify Forgetting: Dominant-direction Projection for Continual Multimodal Learning
+
+[https://huggingface.co/papers/2612.32044](https://huggingface.co/papers/2612.32044) · _Directly addresses catastrophic forgetting in LoRA-based multimodal continual instruction tuning, which is critical when sequentially fine-tuning small VLMs like Qwen3-VL or LFM2-VL across multiple defect-detection tasks without degrading earlier capabilities._ · **Multimodal Learning**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-25/01-concentrated-gradients-amplify-forgettin.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+The paper identifies that catastrophic forgetting in continual multimodal fine-tuning is driven not just by parameter overlap between tasks but by the *concentration* of gradient updates into dominant directions on shared parameters, and proposes projecting out those dominant directions to reduce interference.
+
+### Explain It Like I'm 5
+
+Imagine you have a big box of crayons and you draw a picture of a cat with it. Then someone asks you to draw a dog, and every time you reach into the box, you accidentally pull out the same three crayons — the red, the orange, and the yellow — and you squish them so hard they break. Now when you try to go back and color in your cat, those crayons are gone. The paper notices that some kids always grab the same three crayons and squeeze extra hard, and that's why their old drawings get ruined. So they teach the kid: "Before you start squeezing, push those three crayons to the back of the box and pick different ones." The old drawings survive.
+
+### Jargon Buster
+
+- **Diagonal Fisher Information** — A simplified measure of how sensitive a model's output is to changes in each individual parameter, computed using only the diagonal of the full Fisher matrix; used here to quantify which LoRA parameters matter most for each task.
+- **LoRA (Low-Rank Adaptation)** — A parameter-efficient fine-tuning method that freezes the base model and trains small low-rank matrices appended to each layer; the paper operates entirely within this framework, analyzing and modifying the LoRA parameter updates.
+- **Catastrophic Forgetting** — The phenomenon where a model's performance on previously learned tasks degrades sharply after training on new tasks; here it manifests specifically in sequential multimodal instruction tuning.
+- **Gradient Concentration** — The paper's key observation that some tasks pack most of their parameter updates into a narrow subset of shared parameters (as opposed to distributing them uniformly), causing disproportionate interference; measured via the dominant directions of recent gradients.
+- **Dominant-direction Gradient Projection (DiGPro)** — The proposed method that identifies the dominant directions of a new task's gradient updates and projects them out (or away) to reduce overlap with parameters that prior tasks depend on.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+When you sequentially fine-tune a multimodal LLM with LoRA adapters — say, task A teaches it to describe X-ray images, then task B teaches it to segment casting defects — the model's performance on task A degrades. The standard explanation is that tasks share important parameters and new updates overwrite old ones. But this paper shows the story is more nuanced: it's not just *which* parameters are shared, but *how concentrated* the updates are on those shared parameters. Some tasks spread their gradient signal uniformly across many parameters; others pack most of the change into a narrow dominant subspace. It's the concentrated tasks that cause outsized forgetting, because they hammer a few parameters that prior tasks happened to rely on heavily (as measured by diagonal Fisher information).
+
+Prior regularization approaches (like EWC or simple orthogonality constraints) treat all parameter interference equally. This paper argues that's inefficient — you should specifically target the dominant directions where concentration is highest, because that's where the damage actually lives.
+
+**How does it solve it?**
+
+The method has two parts. First, during training on a new task, they compute the diagonal Fisher information for the LoRA parameters from the previous tasks (cheap — just per-parameter squared gradients or sensitivities). This gives a "sensitivity map" of which parameters prior tasks care about. Second, they identify the dominant directions of the current task's gradient updates (via SVD or power iteration on the gradient matrix) and project those directions away — either fully orthogonalizing against the high-Fisher subspace, or partially damping the component of the update that aligns with it. The result is that the new task still learns, but its updates avoid the narrow high-impact directions that would have trampled prior knowledge.
+
+This is a clean intervention: no extra training loop, no replay buffer, no stored data from old tasks — just a projection step applied to the gradient during new-task training.
+
+### Minimal code sketch
+
+```python
+import torch
+
+def digpro_gradient_projection(
+    grad_flat: torch.Tensor,       # current task gradient (flattened LoRA params)
+    fisher_diag: torch.Tensor,     # diagonal Fisher from prior tasks (flattened)
+    k: int = 64,                   # number of dominant directions to project out
+):
+    """Project out dominant gradient directions that overlap with high-Fisher params."""
+    # Identify high-sensitivity parameters (top-k by Fisher)
+    fisher_threshold = torch.quantile(fisher_diag, 0.9)
+    sensitive_mask = (fisher_diag >= fisher_threshold).float()
+
+    # Get dominant directions of the current gradient via randomized SVD
+    grad_matrix = grad_flat.unsqueeze(0)  # treat as 1 x d for simplicity
+    # In practice: accumulate gradient matrix over a batch or mini-epoch
+    U, S, Vh = torch.linalg.svd(grad_matrix, full_matrices=False)
+    dominant_dirs = Vh[:k]  # top-k right singular vectors
+
+    # Project out the component of the gradient along dominant directions
+    # that also have high overlap with sensitive parameters
+    for v in dominant_dirs:
+        # Measure how much this direction overlaps with sensitive params
+        overlap = (v.abs() * sensitive_mask).sum()
+        if overlap > 0.1:  # threshold for "significant interference"
+            grad_flat = grad_flat - (grad_flat @ v) * v
+
+    return grad_flat
+
+# Training loop sketch
+for task_id, task_loader in enumerate(continual_tasks):
+    fisher_diag = compute_fisher_from_prior_tasks(model, prior_task_data)
+    for batch in task_loader:
+        loss = model(**batch)
+        loss.backward()
+        with torch.no_grad():
+            grad = get_lora_grads(model)
+            projected = digpro_gradient_projection(grad, fisher_diag, k=64)
+            apply_projected_grads(model, projected)
+        optimizer.step()
+```
+
+### Why This Matters For My Work
+
+This is directly relevant to my scenario: I'm sequentially fine-tuning small VLMs (Qwen3-VL, LFM2-VL) across multiple defect-detection tasks — X-ray void detection, casting surface anomalies, segmentation masks — and I've absolutely seen the failure mode where training on task 3 tanks performance on task 1. DiGPro is attractive because it requires no data replay (I often can't store all prior task data due to IP constraints on defect images) and no separate regularization loss tuning. The main caveat: the paper focuses on instruction-tuning benchmarks, not dense prediction tasks like segmentation, so whether the dominant-direction analysis transfers cleanly to pixel-level output heads is an open question I'd need to test empirically. But the core insight — that *concentration* of updates matters more than mere parameter overlap — is a useful diagnostic even if you don't adopt the full projection method.
+
+## 2. Human-Venus: A Vision-Language Model for Human-Centric Image and Video Understanding
+
+[https://huggingface.co/papers/2612.32047](https://huggingface.co/papers/2612.32047) · _Presents a vision-language model designed for fine-grained visual understanding of subtle changes in posture and behavior, a capability directly transferable to detecting and localizing subtle casting defects in X-ray images._ · **Vision-Language Models**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-25/02-human-venus-a-vision-language-model-for.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+Human-Ve introduces an identity-aware framework for vision-language models that tracks individual people across a scene — their appearance, actions, interactions, and inferred intentions — rather than treating a multi-person image as one undifferentiated blob of "humans."
+
+---
+
+### Explain It Like I'm 5
+
+Imagine you're looking at a photo of a playground. A regular AI might say, "There are kids playing." Not very helpful. Human-Ve is like the kid who actually knows everyone at the playground. It notices that Sam is climbing the rope structure *really fast* because he's trying to beat Maya to the top, and that Maya is watching him and laughing because she already got up there. It keeps track of each person separately — what they look like right now, what they're doing, who they're interacting with — and puts it all together into a story about what each person is probably thinking. Instead of saying "there are kids," it says "here's what *each kid* is up to."
+
+---
+
+### Jargon Buster
+
+- **Identity-Aware Human Understanding** — The paper's core framework that treats the individual person (not the scene) as the unit of analysis, linking a person's persistent identity to their momentary appearance and behavior across five interrelated dimensions.
+- **Human-Ve** — The vision-language model built on top of the Identity-Aware Human Understanding framework to perform fine-grained, per-person image and video understanding.
+- **Five interrelated dimensions** — The paper's decomposition of person understanding into five facets: momentary appearance/state, action trajectory, social interaction, environmental interaction, and inferred intention — used as the structured output schema the model is trained to produce.
+
+---
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Current multimodal LLMs are pretty good at describing a scene holistically — "a group of people are in a meeting" — but they fall apart when you ask them to disentangle *who is doing what*. If five people are in a frame, the model tends to blur them together: it might mention "a person gesturing" without being able to attribute that gesture to a specific individual, track that individual's actions over time, or reason about their intentions relative to others. This is a fundamental attribution problem, and it matters enormously for any application that needs person-level reasoning — surveillance, behavioral analysis, sports analytics, or anything where "the scene" isn't enough and you need "the actor."
+
+**How does it solve it?**
+
+The approach is structured around the Identity-Aware Human Understanding framework, which decomposes person-level understanding into five dimensions: (1) appearance and state at each moment, (2) action progression over time, (3) interaction with other people, (4) interaction with the environment, and (5) inferred intention in context. The key architectural idea is that identity acts as an anchor — a persistent entity that links these dimensions across frames. Human-Ve is then trained to produce structured outputs along these dimensions rather than flat scene descriptions, which forces the model to maintain per-person representations and reason about them individually before synthesizing a coherent account.
+
+The paper doesn't fully detail the training recipe from the abstract alone, but the framework implies a multi-task or multi-head design where the model is supervised on each dimension separately (or at least prompted to produce each dimension explicitly), with identity consistency enforced across the temporal dimension for video inputs.
+
+**Minimal code sketch**
+
+```python
+# Pseudocode: Identity-aware person understanding pipeline
+
+class PersonIdentity:
+    def __init__(self, person_id):
+        self.person_id = person_id
+        self.appearance_history = []  # dim 1: appearance/state per frame
+        self.action_sequence = []     # dim 2: action trajectory
+        self.interactions = []        # dim 3: person-to-person
+        self.env_interactions = []    # dim 4: person-to-environment
+        self.intention = None         # dim 5: inferred intention
+
+def identity_aware_understand(image, vlm_model, detector):
+    # Step 1: Detect and track individuals
+    persons = detector(image)  # bounding boxes + track IDs
+
+    identities = {p.track_id: PersonIdentity(p.track_id) for p in persons}
+
+    # Step 2: Per-person VLM inference across five dimensions
+    for person in persons:
+        crop = image.crop(person.bbox)
+        identity = identities[person.track_id]
+
+        # Dim 1: Appearance and state
+        identity.appearance_history.append(
+            vlm_model.describe_appearance(crop)
+        )
+        # Dim 2: Action trajectory
+        identity.action_sequence.append(
+            vlm_model.describe_action(crop, context=image)
+        )
+        # Dim 3: Interaction with others
+        neighbors = persons.within_proximity(person)
+        identity.interactions.append(
+            vlm_model.describe_interaction(crop, [n.bbox for n in neighbors])
+        )
+        # Dim 4: Interaction with environment
+        identity.env_interactions.append(
+            vlm_model.describe_env_interaction(crop, scene=image)
+        )
+
+    # Step 3: Infer intention from accumulated dimensions
+    for identity in identities.values():
+        identity.intention = vlm_model.infer_intention(
+            appearance=identity.appearance_history,
+            actions=identity.action_sequence,
+            interactions=identity.interactions,
+            env=identity.env_interactions,
+        )
+
+    return identities
+```
+
+---
+
+### Why This Matters For My Work
+
+The direct transfer isn't perfect — I'm not tracking humans in social scenes — but the core problem structure is strikingly similar. When I'm doing X-ray casting defect detection, I'm often looking at a single image with multiple potential defects and need the model to attribute each defect to a specific location, describe its characteristics, and reason about whether it's a real defect or an artifact. The identity-aware decomposition (per-object state, per-object interaction with surroundings, per-object trajectory across multiple views) maps conceptually onto multi-defect X-ray inspection where you need to keep track of *which* defect is *where* and *what* it looks like, rather than just saying "there are defects in this image." The more speculative connection: if I'm fine-tuning small VLMs like Qwen3-VL for auto-label verification, forcing the model to produce structured per-region outputs (rather than a flat description) could improve its localization accuracy — and this paper is essentially a case study in why structured per-entity reasoning beats holistic scene description.
+
+## 3. LLaVA-OneVision-2.5: Towards Codec-Native Full-Frame-Rate Streaming Intelligence
+
+[https://huggingface.co/papers/2612.38897](https://huggingface.co/papers/2612.38897) · _Proposes codec-native full-frame-rate streaming visual perception for VLMs, relevant to efficient processing of high-resolution industrial X-ray inspection streams where dense visual encoding matters._ · **Vision-Language Models**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-25/03-llava-onevision-2-5-towards-codec-native.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+LLaVA-OneVision-2.5 uses video codec bitstream metadata to select which spatial blocks deserve visual tokens at each frame, enabling a 4B/9B VLM to stream-process video at full 30 fps without dropping spatial coverage.
+
+### Explain It Like I'm 5
+
+Imagine you're watching a cartoon on a tiny screen that can only show a few pieces at a time. Instead of randomly picking which pieces to show, you peek at the instructions the cartoon-maker already wrote — they literally say "this part is moving a lot right now!" So you show the moving parts and skip the boring still parts. The trick is that you don't need to figure out what's interesting yourself; the instructions that came with the video already tell you. That way you never miss the action, even though your screen is tiny.
+
+### Jargon Buster
+
+- **Codec-native tokenization** — Using the video encoder's own bitstream structure (block-level coding costs) to decide which regions get visual tokens, rather than running a separate vision encoder on raw pixels.
+- **Adaptive Peak-Canvas (APC)** — The paper's core selection method: at each spatial grid location, it picks the frame where that location had the highest coding cost (most visual change), ensuring the most informative content is represented within a fixed token budget.
+- **Coding cost** — The number of bits the video codec spends encoding a given block; high coding cost correlates with visual complexity or motion, making it a free "saliency map" already embedded in the bitstream.
+- **Streaming VLM** — A vision-language model that processes video frames continuously as they arrive (rather than waiting for the full video), enabling real-time or near-real-time perception during generation.
+- **Full-frame-rate streaming** — Processing every single frame of a 30 fps video stream through the model's perception pipeline, as opposed to sampling at a lower rate.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Current VLMs handle video by sampling frames at low rates (1–2 fps) or by processing a fixed number of uniformly spaced frames. This works fine for "what's happening in this clip" but breaks down when you need to perceive fast motion, transient defects, or momentary anomalies — exactly the scenarios in high-speed inspection or embodied control. The gap is between sparse-sampled offline understanding and the dense, continuous perception that real-time applications demand.
+
+Prior attempts at streaming video understanding either use separate encoders per frame (expensive) or compress temporal information aggressively (lossy). The deeper issue is token budget: even with efficient architectures, you can't feed 30 frames × full spatial resolution into a context window. You need a principled way to decide *which* spatial-temporal regions matter.
+
+**How does it solve it?**
+
+The key insight is that video codecs already compute a per-block saliency signal — the coding cost — as a byproduct of compression. Blocks with more motion or detail cost more bits. APC exploits this: for each spatial grid cell across a temporal window, it selects the frame where that cell had peak coding cost, then allocates visual tokens only to those selected regions. This gives full spatial coverage (every grid cell is represented) while concentrating the token budget on the most informative moments.
+
+The model (4B and 9B variants) is trained with shared weights for both offline and streaming modes, using a unified architecture that can switch between batch-processing a video and incrementally ingesting frames. The codec-based tokenization means no extra vision encoder forward pass is needed for the selection step — it's essentially free, read from the bitstream metadata.
+
+**Minimal code sketch**
+
+```python
+import numpy as np
+
+def adaptive_peak_canvas(bitstream_costs, grid_shape, token_budget):
+    """
+    bitstream_costs: array of shape (num_frames, H_blocks, W_blocks)
+                     — coding cost per block per frame from the video codec
+    grid_shape: (H_blocks, W_blocks) — spatial grid resolution
+    token_budget: total number of visual tokens to allocate
+    """
+    num_frames, H, W = bitstream_costs.shape
+    tokens_per_cell = token_budget // (H * W)
+
+    selected_frames = []
+    for row in range(H):
+        for col in range(W):
+            # For each spatial cell, find the frame with peak coding cost
+            cost_sequence = bitstream_costs[:, row, col]
+            peak_frame = np.argmax(cost_sequence)
+            selected_frames.append((row, col, peak_frame))
+
+    # Build token allocation map: which (frame, spatial_block) pairs get tokens
+    token_map = {}
+    for row, col, frame_idx in selected_frames:
+        key = (frame_idx, row, col)
+        token_map[key] = tokens_per_cell
+
+    return token_map  # dict mapping (frame, block) -> token allocation
+
+
+def stream_perceive(video_bitstream, model):
+    """Streaming inference loop using codec-native tokenization."""
+    for frame_group in chunk_by_temporal_window(video_bitstream, window=16):
+        costs = extract_coding_costs(frame_group.bitstream)  # free, from metadata
+        token_alloc = adaptive_peak_canvas(costs, grid_shape=(8, 8), token_budget=256)
+        visual_tokens = gather_tokens(frame_group.frames, token_alloc)
+        response = model.generate_streaming(visual_tokens)
+        yield response
+```
+
+### Why This Matters For My Work
+
+The codec-native selection idea is directly relevant to industrial X-ray inspection streams where you're processing continuous high-resolution frames and most of the image is boring (uniform material density) except for a transient defect. APC's approach — using a cheap, already-computed signal to decide where to spend your model's attention — could inform how I allocate tokens or crop regions when feeding dense inspection video into small VLMs like Qwen3-VL or LFM2.5-VL. The connection is partial though: X-ray inspection frames don't have a video codec's coding cost metadata in the same way (you're typically dealing with individual radiographs, not H.264 streams), so you'd need an analogous cheap saliency proxy — perhaps gradient magnitude or residual energy from a lightweight detector — to replicate the "free attention prior" trick.
+
+## 4. Memor: Scaling Flexible Memory Decoding for Spatial Intelligence
+
+[https://huggingface.co/papers/2612.38632](https://huggingface.co/papers/2612.38632) · _Introduces a unified latent scene memory with flexible decoding for spatial intelligence tasks, offering architectural ideas applicable to spatial localization of defects within X-ray or casting images._ · **Multimodal Learning**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-25/04-memor-scaling-flexible-memory-decoding-f.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+Memor builds a single latent scene memory from multi-view images that any downstream spatial task can query with its own decoder — no task-specific architecture required, and at 6B parameters it beats feed-forward reconstruction baselines on up to 2,048 views without bundle adjustment.
+
+### Explain It Like I'm 5
+
+Imagine you take a bunch of photos of your toy castle from every angle. Instead of drawing a new picture each time someone asks you something, you build one big 3D model of the castle in your head. Then, when someone asks "where's the door?" you just look at your mental model and point. When someone asks "what color is the roof?" you look at the same model and answer that. Memor is like building one super-smart mental model of a scene from lots of photos, and then letting anyone ask it any question about that scene without rebuilding the model each time.
+
+### Jargon Buster
+
+- **Memor** — The paper's proposed model name; a unified architecture that encodes multi-view images into a shared latent scene memory and decodes it via task-specific query heads.
+- **Latent scene memory** — A compact internal representation of a 3D scene built from multiple camera views, stored as learned feature maps rather than explicit geometry.
+- **Flexible decoding** — The design principle that different tasks (depth estimation, camera pose, language grounding) can read from the same memory using different query types without retraining the encoder.
+- **Feed-forward reconstruction** — Predicting 3D scene structure (point clouds, depth maps) in a single forward pass, as opposed to iterative optimization methods like bundle adjustment.
+- **Bundle adjustment (BA)** — A classical optimization procedure that jointly refines camera poses and 3D point positions to minimize reprojection error; Memor matches or beats this without running it.
+- **Structure from Motion (SfM)** — The traditional pipeline for recovering 3D structure and camera poses from a set of 2D images; used here as a baseline that Memor rivals at scale.
+- **Online vs. offline memory construction** — Whether the scene memory is built once from all views upfront (offline) or incrementally as new views arrive (online), both supported by the same weights.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Spatial intelligence tasks — depth estimation, novel view synthesis, camera pose regression, 3D grounding — have historically been solved with bespoke architectures trained per task. They share an obvious common subproblem (encoding multiple views into some scene representation), but no prior system offered a single encoder that multiple heterogeneous decoders could query without modification. This means redundant computation, no transfer across tasks, and scaling laws that are hard to characterize because every system is its own island.
+
+**How does it solve it?**
+
+Memor encodes all input views into a shared latent scene memory using a transformer-based encoder. Downstream tasks attach their own lightweight decoder heads that issue queries into this memory — 3D coordinate queries for depth/point prediction, ray-based queries for pose, language embeddings for open-vocabulary grounding, even noisy tokens for generative tasks. The encoder weights are frozen or fine-tuned jointly; the key insight is that the memory is sufficiently rich that task-specific decoders don't need to modify it. The model supports both offline construction (all views available) and online construction (views arrive sequentially), and the authors show consistent gains with scale up to 6B parameters. At that scale, it achieves state-of-the-art feed-forward reconstruction and matches classical SfM on large view counts (up to 2,048) without iterative optimization.
+
+**Minimal code sketch**
+
+```python
+import torch
+import torch.nn as nn
+
+class MemorEncoder(nn.Module):
+    def __init__(self, dim=768, layers=24):
+        super().__init__()
+        self.view_encoder = nn.TransformerEncoder(
+            nn.TransformerEncoderLayer(dim, nhead=12, batch_first=True),
+            num_layers=layers
+        )
+        self.cross_view_attn = nn.TransformerEncoderLayer(dim, nhead=12, batch_first=True)
+
+    def build_memory(self, multi_view_tokens):
+        # multi_view_tokens: (B, num_views * num_patches, dim)
+        per_view = self.view_encoder(multi_view_tokens)
+        # Cross-view attention to fuse into unified scene memory
+        scene_memory = self.cross_view_attn(per_view)
+        return scene_memory  # (B, num_views * num_patches, dim)
+
+class TaskDecoder(nn.Module):
+    """Generic decoder: queries into scene memory with task-specific tokens."""
+    def __init__(self, dim=768, num_query_tokens=256):
+        super().__init__()
+        self.query_embed = nn.Parameter(torch.randn(1, num_query_tokens, dim))
+        self.decoder = nn.TransformerDecoder(
+            nn.TransformerDecoderLayer(dim, nhead=12, batch_first=True),
+            num_layers=6
+        )
+        self.head = nn.Linear(dim, 3)  # e.g., 3D point output
+
+    def forward(self, scene_memory):
+        # Task queries attend into the shared memory
+        output = self.decoder(tgt=self.query_embed, memory=scene_memory)
+        return self.head(output)  # (B, num_query_tokens, 3)
+
+# Usage: one encoder, many decoders
+encoder = MemorEncoder()
+depth_decoder = TaskDecoder()  # queries: 3D coords
+pose_decoder = TaskDecoder()   # queries: camera rays
+lang_decoder = TaskDecoder()   # queries: language tokens
+
+scene_memory = encoder.build_memory(image_tokens)
+depth_pred = depth_decoder(scene_memory)
+pose_pred = pose_decoder(scene_memory)
+```
+
+### Why This Matters For My Work
+
+The core idea — a shared scene representation that multiple task-specific decoders can query — maps conceptually onto industrial X-ray inspection, where you might want one encoding pass over a casting image to simultaneously support defect segmentation, defect classification, and spatial localization without running three separate backbones. The flexible-decoding pattern is directly applicable: you could attach a SAM-style mask decoder and a bounding-box regression head to the same latent representation. That said, Memor is built for multi-view 3D reconstruction, not single-image 2D defect detection, so the connection is architectural rather than direct — you'd need to adapt the encoder to single-view or few-view 2D inputs and likely shrink it considerably to stay within the compute budget of your local VLM fine-tuning pipeline. Still worth watching for the "one encoder, many heads" paradigm if you're tired of maintaining separate models per inspection task.
+
+## 5. Spatial Coding First Exam: Evaluating Native Spatial Coding of VLMs in Metric Space
+
+[https://huggingface.co/papers/2612.39846](https://huggingface.co/papers/2612.39846) · _Evaluates VLMs' native spatial coding and localization capabilities in metric space, providing a diagnostic framework relevant to assessing how well small VLMs can precisely localize defects in industrial imagery._ · **Benchmarks & Evaluation**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2026-12-25/05-spatial-coding-first-exam-evaluating-nat.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+A new benchmark forces vision-language models to reconstruct entire 3D scenes as executable programs from a single uncalibrated image, and the top VLM outperforms five dedicated depth estimation models on geometric accuracy across six datasets.
+
+### Explain It Like I'm 5
+
+Imagine you take a photo of your bedroom and someone asks you to describe exactly where everything is — not just "there's a bed" but "the bed is two steps away, it's 60 centimeters tall, and the lamp is on the left side." That's what these AI models are being tested on: can they look at a picture and build a real, measurable 3D map of the scene? The researchers wrote a test with photos from cars, rooms, and kitchen tables. They found that the biggest language-and-vision AIs are actually better at this than models that were built specifically to measure depth. It's like finding out the class clown can do better math than the math club.
+
+### Jargon Buster
+
+- **Spatial Coding First Exam** — The benchmark itself: a test suite that evaluates whether VLMs can produce accurate metric-space 3D reconstructions from single images.
+- **Metric space** — A representation where distances and sizes are real-world measurable (meters, centimeters), not just relative or qualitative.
+- **Executable 3D program** — A sequence of structured commands (e.g., "place a cube at position X, Y, Z with dimensions A, B, C") that, when run, reconstructs the scene geometry rather than outputting a point cloud or depth map directly.
+- **AbsRel (Absolute Relative Error)** — A depth estimation metric that averages the absolute difference between predicted and ground-truth depth, normalized by ground truth; lower is better.
+- **δ₁ (delta-1 threshold)** — The fraction of pixels where the ratio of predicted-to-ground-truth depth is within 1.25× (or its inverse); a standard depth accuracy measure.
+- **Sim2Sim2Sim / Real2Sim2Real** — Evaluation pipelines that test whether a reconstruction transfers across domain boundaries (simulation-to-simulation or real-to-simulation-to-real), measuring practical generalization beyond the benchmark itself.
+- **Uncalibrated RGB image** — A standard photo with no known camera intrinsics (focal length, principal point, distortion), making metric reconstruction harder because the model must implicitly reason about camera geometry.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+VLMs are increasingly assumed to "understand" spatial relationships because they can answer questions like "is the mug to the left of the laptop?" But nobody had rigorously tested whether they can produce *metrically accurate* 3D scene descriptions — the kind of output you'd need for robotics, autonomous driving, or any application where "roughly left" isn't good enough. Prior benchmarks either tested qualitative spatial reasoning (correct/incorrect object relations) or evaluated dedicated depth models in isolation. There was no unified test that asked: given one image, can a VLM output a structured 3D program that, when executed, produces a scene matching ground truth in geometry, semantics, and appearance simultaneously?
+
+**How does it solve it?**
+
+The benchmark collects single uncalibrated RGB images across three domains (driving scenes, indoor rooms, tabletop objects), each with ground-truth 3D annotations. The VLM is prompted to output an executable 3D program — a DSL-style sequence of placement, scaling, and orientation commands. They evaluate reconstruction quality along three axes: geometric fidelity (AbsRel, δ₁ on depth), semantic correctness (are the right objects identified and categorized), and visual fidelity (do rendered views match the input). The key design choice is forcing the model to commit to metric-space coordinates rather than relative depth ordering, which exposes a much wider error distribution than qualitative benchmarks. They then run cross-domain transfer experiments (Sim2Sim2Sim, Real2Sim2Real) to check whether the spatial coding generalizes or is just memorizing domain-specific priors.
+
+**Minimal code sketch**
+
+```python
+import torch
+from dataclasses import dataclass
+
+@dataclass
+class Primitive:
+    shape: str          # "box", "cylinder", "sphere"
+    position: tuple     # (x, y, z) in meters
+    dimensions: tuple   # (w, h, d) or radius
+    orientation: tuple  # euler angles or quaternion
+
+def evaluate_spatial_coding(vlm, image, ground_truth_prims: list[Primitive]):
+    """Prompt VLM to produce 3D program, then score against GT."""
+    prompt = f"Reconstruct this scene as a 3D program. Output one primitive per line."
+    raw_output = vlm.generate(image, prompt)
+    predicted_prims = parse_3d_program(raw_output)  # DSL parser
+
+    # Geometric fidelity: AbsRel and delta1 on per-primitive positions
+    pred_positions = torch.tensor([p.position for p in predicted_prims])
+    gt_positions = torch.tensor([p.position for p in ground_truth_prims])
+    abs_rel = (pred_positions - gt_positions).abs().mean() / gt_positions.abs().mean()
+    delta1 = ((pred_positions / gt_positions).max(-1).values < 1.25).float().mean()
+
+    # Semantic fidelity: IoU of predicted vs GT object categories
+    semantic_iou = compute_category_iou(predicted_prims, ground_truth_prims)
+
+    # Visual fidelity: render predicted scene, compare to input image
+    rendered = render_scene(predicted_prims, camera=estimate_camera(image))
+    visual_ssim = compute_ssim(rendered, image)
+
+    return {"abs_rel": abs_rel, "delta_1": delta1,
+            "semantic_iou": semantic_iou, "visual_ssim": visual_ssim}
+```
+
+### Why This Matters For My Work
+
+The core capability being tested here — precise metric-space localization from a single image — is directly relevant to defect detection in industrial imagery. When I fine-tune small VLMs (LFM2-VL, Qwen2.5-VL) to localize casting defects or X-ray anomalies, the model needs to output bounding regions or segmentation masks that are spatially accurate, not just semantically correct ("there's a porosity here" doesn't help if the coordinates are off by 2mm). This benchmark's finding that VLMs can be pushed toward metric-accurate spatial reasoning suggests that similar prompting or fine-tuning strategies could improve localization precision in my defect-detection tasks. That said, the domains are quite different — industrial X-ray images are grayscale, lack the rich semantic context of driving scenes, and defects are often sub-millimeter features rather than furniture-sized objects — so the transfer is more about the evaluation methodology (forcing metric commitments, cross-domain validation) than the specific results.
