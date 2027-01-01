@@ -1,0 +1,460 @@
+---
+title: "5 Papers Worth Reading — Week of January 1, 2027"
+author: "Hasan Goni"
+date: 2027-01-01
+categories: ["papers", "weekly-pick", "computer-vision", "VLM", "Multimodal Learning", "Model Efficiency", "Reasoning & Agents"]
+image: "https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.47191.png"
+toc: true
+series:
+  name: "Paper of the Week"
+  number: 36
+paper-urls:
+  - https://huggingface.co/papers/2612.47191
+  - https://huggingface.co/papers/2612.46746
+  - https://huggingface.co/papers/2612.48821
+  - https://huggingface.co/papers/2612.44245
+  - https://huggingface.co/papers/2612.48731
+paper-topics:
+  - "Multimodal Learning"
+  - "Model Efficiency"
+  - "Reasoning & Agents"
+  - "Reasoning & Agents"
+  - "Multimodal Learning"
+format:
+  html: default
+---
+
+:::{.callout-tip}
+This post is part of the [Paper of the Week](index.qmd) series — a handful of papers a week, picked and explained for my own semiconductor CV/VLM work.
+:::
+
+This week I scanned 131 candidates from arXiv and HF Daily Papers and picked 5 worth writing up in full — same format as always: one-sentence version, ELI5, then the full data-scientist breakdown with a code sketch and an honest read on whether it's actually useful for what I'm building.
+
+## 1. PreciseGen: Enabling Precise Image Generation and Editing in Unified Multimodal Models
+
+[https://huggingface.co/papers/2612.47191](https://huggingface.co/papers/2612.47191) · _Addresses the disconnect between visual understanding/grounding and fine-grained spatial manipulation in unified multimodal models, directly relevant to improving VLM-based defect localization and segmentation grounding._ · **Multimodal Learning**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2027-01-01/01-precisegen-enabling-precise-image-genera.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+PreciseGen bridges the gap between a unified multimodal model's visual understanding and its image generation tower by having the understanding side produce an explicit bounding-box-and-caption plan that the generation side then executes through a coarse-to-fine conditioning mechanism.
+
+### Explain It Like I'm 5
+
+Imagine you have two kids: one really good at looking at pictures and saying "there's a red ball on the left and a blue cube on the right," and one really good at drawing but terrible at following directions. Right now they don't talk to each other, so the drawer just makes whatever it wants. PreciseGen is like making the smart kid write a little map — "draw a red ball right here, draw a blue cube right there" — and handing it to the drawer. But the drawer still can't read the map perfectly, so they first sketch everything big and blurry, then go back and fix the details. Suddenly the drawing matches what the smart kid described.
+
+### Jargon Buster
+
+- **Unified Multimodal Model (UMM)** — A single model that handles both visual understanding (e.g., VQA, grounding) and visual generation (e.g., text-to-image) within one architecture, rather than using separate specialized models.
+- **Understanding Tower** — The component of a UMM responsible for interpreting images and text (encoding visual inputs, performing reasoning), as opposed to generating pixels.
+- **Generation Tower** — The component of a UMM responsible for synthesizing images, typically a diffusion model or autoregressive image decoder conditioned on text/visual tokens.
+- **Plan-and-Execute Framework** — A two-stage design where the understanding module first produces a structured plan (object locations + descriptions) and the generation module then carries out that plan, rather than generating from a raw prompt in one shot.
+- **Visual Token Generation** — The process of producing discrete or continuous token representations that a generation tower decodes into pixels; here, the plan is expressed as visual tokens to bridge the modality gap.
+- **Coarse-to-Fine Conditioning** — A strategy where the generation tower first receives a low-resolution or approximate version of the plan (e.g., rough bounding boxes) and then refines it with higher-resolution detail, making it easier to follow spatial instructions.
+- **Object-Level Plan** — A structured intermediate representation consisting of bounding box coordinates paired with per-object captions, serving as the explicit "instructions" from understanding to generation.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+UMMs (models that do both understanding and generation) have a capability disconnect: the understanding side can perfectly localize objects and reason about spatial relationships, but that knowledge doesn't flow into the generation side in a way the generator can actually use. The result is that multi-object composition fails — you ask for "a crack on the left side of the wafer and a void on the right" and the generator puts them wherever it feels like, or blends them into mush. The generator can't parse raw coordinate text the way a language model parses tokens, so even if the understanding tower "knows" where things should be, that signal gets lost in translation.
+
+**How does it solve it?**
+
+PreciseGen inserts an explicit intermediate representation: the understanding tower produces an object-level plan — a set of (bounding box, caption) pairs — which is then encoded into visual tokens the generation tower can consume. Because the generator still struggles to interpret even these encoded coordinates directly, the paper introduces a coarse-to-fine conditioning scheme: first pass gets a downsampled/approximate spatial signal (rough region masks or low-res positional encodings), and the second pass refines with full-resolution detail. This lets the generation tower progressively lock onto spatial structure without needing to natively "read" coordinates as text. The understanding tower's grounding priors (which are already strong) become actionable for the generator without retraining the understanding side.
+
+**Minimal code sketch**
+
+```python
+def precise_gen(image_prompt, umm):
+    # Stage 1: Understanding tower produces an object-level plan
+    plan = umm.understanding_tower.plan(image_prompt)
+    # plan is a list of dicts: [{"bbox": (x1, y1, x2, y2), "caption": "..."}, ...]
+
+    # Stage 2: Encode plan into visual tokens (coarse)
+    coarse_tokens = encode_plan_coarse(plan, resolution=64)
+    # e.g., downsampled positional masks per object
+
+    # Stage 3: Coarse generation pass
+    image_coarse = umm.generation_tower.generate(
+        conditioning_tokens=coarse_tokens,
+        text_prompt=image_prompt
+    )
+
+    # Stage 4: Refine plan to fine resolution
+    fine_tokens = encode_plan_fine(plan, resolution=512)
+
+    # Stage 5: Fine generation pass, conditioned on coarse image + fine plan
+    image_final = umm.generation_tower.generate(
+        conditioning_tokens=fine_tokens,
+        text_prompt=image_prompt,
+        image_condition=image_coarse  # coarse-to-fine: use coarse as base
+    )
+
+    return image_final
+
+def encode_plan_coarse(plan, resolution):
+    """Render bounding boxes as soft masks at low resolution."""
+    masks = torch.zeros(len(plan), resolution, resolution)
+    for i, obj in enumerate(plan):
+        x1, y1, x2, y2 = scale_bbox(obj["bbox"], resolution)
+        masks[i, y1:y2, x1:x2] = 1.0
+    return masks  # fed as spatial conditioning to diffusion/generator
+
+def encode_plan_fine(plan, resolution):
+    """Same but at full resolution, plus per-object caption embeddings."""
+    masks = encode_plan_coarse(plan, resolution)
+    captions = [obj["caption"] for obj in plan]
+    text_emb = text_encoder(captions)  # per-object text conditioning
+    return {"masks": masks, "text_embeddings": text_emb}
+```
+
+### Why This Matters For My Work
+
+The core idea — extracting spatial grounding from a VLM's understanding head and routing it explicitly into a generation or segmentation pipeline — maps directly onto my defect localization work. When I'm fine-tuning small VLMs (Qwen3-VL, LFM2.5-VL) for defect detection, the model often "sees" the defect correctly in a VQA setting but fails to produce precise bounding boxes or segmentation masks when asked to localize. PreciseGen's plan-and-execute pattern suggests a practical architecture: use the VLM's grounding capability to produce coarse region proposals, then feed those as spatial priors into SAM3 or a downstream segmentation head, rather than expecting a single forward pass to do both perfectly. The coarse-to-fine conditioning is also relevant for X-ray images where defects are small relative to the full die — a two-pass approach (locate roughly, then refine) could reduce false negatives from overly aggressive spatial compression.
+
+## 2. LossSlice: Decoupling Context Access from Token Updates in Shared-KV Transformers
+
+[https://huggingface.co/papers/2612.46746](https://huggingface.co/papers/2612.46746) · _LossSlice's technique of decoupling context access from token updates in shared-KV transformers could enable more efficient fine-tuning of small VLMs on long-context defect inspection tasks where only sparse positions contribute to loss._ · **Model Efficiency**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2027-01-01/02-lossslice-decoupling-context-access-from.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+LossSlice recognizes that in multi-turn agent training only ~9–15% of token positions actually contribute to the loss, and exploits shared key-value computation across transformer layers to update only those positions in upper layers—speeding up fine-tuning by up to 1.47× without losing any gradient signal.
+
+### Explain It Like I'm 5
+
+Imagine you're reading a really long story out loud, and your teacher only asks you questions about the last page. Right now, you have to re-read and re-think the *entire* story every time someone asks a question, even though the answer is on the last page. LossSlice is like saying: "You don't need to re-think every page—just keep the book open so you can glance back if you need to, but only *practice* answering questions about the last page." The earlier pages are still there to look at, you just don't have to memorize them all over again. That means you finish homework faster and get to go play.
+
+### Jargon Buster
+
+- **Shared-KV Transformer** — An architecture where upper transformer layers read key-value pairs computed by lower layers rather than computing their own from scratch; LossSlice exploits this to avoid redundant computation in upper layers.
+- **LossSlice** — The paper's method that traces which token positions actually contribute to the loss and restricts gradient updates to only those positions in upper layers that use shared KV.
+- **KV (Key-Value) cache** — The stored key and value tensors from each token's attention computation that subsequent layers or decoding steps can reference; here, upper layers "borrow" these from lower layers instead of recomputing.
+- **Multi-turn agent training** — Fine-tuning a model on sequences where short model-generated actions alternate with long tool/environment outputs, creating highly asymmetric context-to-loss ratios.
+- **Supervised positions** — The specific token positions in a sequence where a loss is computed (i.e., where the model is expected to predict); LossSlice identifies these and skips updates elsewhere.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+In multi-turn agent fine-tuning, you have sequences like `[short action] [long tool output] [short action] [long tool output] ...` where only the short action tokens carry a training signal. The paper measured this on two agent corpora and found only 9–15% of positions contribute to the loss. Yet standard training computes full forward and backward passes over every position at every layer—massive wasted compute on positions that produce no gradient.
+
+You can't just truncate the context because later predictions legitimately depend on earlier tokens via attention. So the naive solution is: eat the cost of full-sequence attention but somehow avoid the expensive per-position updates in upper layers. That's the gap LossSlice fills.
+
+**How does it solve it?**
+
+The key architectural insight is that in shared-KV transformers, upper layers already read keys and values from lower layers rather than computing their own. This means the *information* from context positions is already available to upper layers through the shared KV—no need to re-process those positions. LossSlice formalizes this: it traces the dependency graph from supervised positions backward through the layers, identifies which positions are "needed for context" vs. "needed for gradient," and in upper layers only performs the update computation (the expensive part that produces gradients) on the supervised subset. The remaining positions are accessed read-only through the shared KV.
+
+The work distribution is also GPU-aware: the method distributes the non-supervised context positions across available GPUs so that no single device is bottlenecked. On Gemma-4-E4B, this yields 1.47× speedup on search agent data and 1.37× on coding agent data over three fine-tuning epochs, with all parameter gradients preserved exactly.
+
+**Minimal code sketch**
+
+```python
+import torch
+import torch.nn as nn
+
+class LossSliceUpperLayer(nn.Module):
+    """Upper layer that reads full context via shared KV
+    but only updates supervised positions."""
+
+    def __init__(self, hidden_dim, num_heads):
+        super().__init__()
+        self.attn = nn.MultiheadAttention(hidden_dim, num_heads)
+        self.ffn = nn.Sequential(
+            nn.Linear(hidden_dim, 4 * hidden_dim),
+            nn.GELU(),
+            nn.Linear(4 * hidden_dim, hidden_dim),
+        )
+
+    def forward(self, hidden_states, shared_kv, supervised_mask):
+        """
+        hidden_states: [seq_len, hidden_dim] - full sequence
+        shared_kv: (keys, values) from lower layers [seq_len, hidden_dim]
+        supervised_mask: [seq_len] bool - which positions have loss
+        """
+        keys, values = shared_kv
+
+        # Full attention: all positions can attend to all positions
+        attn_out = self.attn(
+            query=hidden_states,
+            key=keys,
+            value=values,
+        )[0]
+
+        # FFN only on supervised positions (the expensive part)
+        sup_hidden = hidden_states[supervised_mask]
+        ffn_out_sup = self.ffn(sup_hidden)
+
+        # Scatter back: non-supervised positions get zero update
+        ffn_out = torch.zeros_like(hidden_states)
+        ffn_out[supervised_mask] = ffn_out_sup
+
+        return hidden_states + attn_out + ffn_out
+
+
+def loss_slice_forward(model, input_ids, loss_mask):
+    """Forward pass with LossSlice: upper layers skip updates
+    on non-supervised positions."""
+    # Lower layers: standard full computation
+    for layer in model.lower_layers:
+        input_ids = layer(input_ids)
+
+    # Capture shared KV from lower layers
+    shared_kv = model.get_shared_kv()
+
+    # Upper layers: read full context, update only supervised
+    for layer in model.upper_layers:
+        input_ids = layer(input_ids, shared_kv, supervised_mask=loss_mask)
+
+    return model.compute_loss(input_ids, loss_mask)
+```
+
+### Why This Matters For My Work
+
+The connection is real but partial. My VLM fine-tuning for defect detection (LFM2-VL, Qwen3-VL) doesn't have the exact multi-turn agent structure LossSlice targets—but it *does* have sparse loss positions. In segmentation and localization tasks, the loss concentrates on specific tokens (bounding box coordinates, class labels, mask tokens) while long image token sequences and system prompts contribute context but no gradient. If I were fine-tuning on long-context X-ray inspection sequences where a single defect annotation sits inside thousands of image patch tokens, LossSlice's principle—read the context, update only the supervised positions in upper layers—could meaningfully cut training time. The caveat: it requires a shared-KV architecture, which not all the small VLMs I use expose natively, so adoption would depend on whether those models' architectures already share KV across layers or would need modification.
+
+## 3. SkyCUA: Towards Real-Time Computer-Use Agents
+
+[https://huggingface.co/papers/2612.48821](https://huggingface.co/papers/2612.48821) · _SkyCUA's dual-speed framework that separates direct action prediction from explicit reasoning on a shared frozen backbone is architecturally analogous to fast/slow paths useful for real-time industrial defect detection with VLMs._ · **Reasoning & Agents**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2027-01-01/03-skycua-towards-real-time-computer-use-ag.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+SkyCUA trains a single frozen VLM backbone to operate in two speeds — a fast path that predicts clicks in one forward pass without generating reasoning tokens, and a slow path that produces explicit rationales for hard steps — cutting latency on real-time computer-use tasks without sacrificing accuracy.
+
+### Explain It Like I'm 5
+
+Imagine you're playing a whack-a-mole game. Sometimes a mole pops up and you just need to *bonk* it immediately — no thinking required. But sometimes two moles pop up at once and you need to pause for a second and decide which one matters more. SkyCUA is like teaching someone to play the game at two speeds: a super-fast reflex hand for the easy taps, and a slower, thinking brain for the tricky moments. The cool part is that the same person does both — they don't need two different players. And when the fast hand isn't sure, it can ask the thinking brain for a quick plan, then go back to reflexes.
+
+### Jargon Buster
+
+- **Thinking slots** — Special learned token positions in the model's hidden-state sequence that act as a compressed "scratchpad" for reasoning, used here to let the slow path produce rationales without inflating the output vocabulary.
+- **Structured heads** — Lightweight output projection heads attached to the frozen backbone that map hidden states to specific action types (click, type, scroll); the fast path uses one such head, the slow path uses another.
+- **Hidden-state distillation** — Training a student module to reproduce the internal representations (not just outputs) of a teacher model; here the fast action slot is trained to match the slow teacher's pre-action hidden state so it can act without generating tokens.
+- **Fast-slow collaboration** — A routing mechanism where the fast policy handles straightforward steps and escalates difficult ones to the frozen model's slow path, which then leaves a short plan that subsequent fast steps can follow.
+- **One forward pass** — Inference requiring only a single pass through the model (no autoregressive token generation); the fast path achieves this by reading action predictions directly from hidden states rather than decoding text.
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Computer-use agents (agents that look at screenshots and produce GUI actions) typically run a vision-language model that generates a chain-of-thought reasoning trace before emitting each action. This is great for accuracy on complex multi-step tasks but kills latency — you're autoregressively decoding 50–200 tokens of rationale before a single click lands. On reactive or time-sensitive tasks (games, fast-moving dashboards, real-time monitoring), this delay is unacceptable. The obvious fix — a smaller/faster model that skips reasoning — loses the accuracy benefits of explicit deliberation on hard steps.
+
+**How does it solve it?**
+
+SkyCUA freezes a single VLM backbone and attaches two lightweight paths on top. The *fast path* uses learned thinking slots and a structured action head to predict the next action directly from the backbone's hidden state in one forward pass — no token generation. To train this fast path to be competent without explicit reasoning, they distill the slow teacher's pre-action hidden state into the fast action slot: the fast slot learns to encode whatever internal "decision state" the slow path had right before it emitted its rationale. The *slow path* remains the full autoregressive model that generates reasoning tokens and then acts. A routing mechanism (fast-slow collaboration) decides per-step which path to use: easy steps go fast, hard steps escalate to slow, and the slow path's output includes a short plan that conditions subsequent fast steps. This gives you slow-path accuracy on hard steps with fast-path latency on the majority of routine steps.
+
+**Minimal code sketch**
+
+```python
+import torch
+import torch.nn as nn
+
+class DualSpeedAgent(nn.Module):
+    def __init__(self, frozen_backbone, hidden_dim):
+        super().__init__()
+        self.backbone = frozen_backbone  # frozen VLM
+        self.fast_head = nn.Linear(hidden_dim, 4)  # action: click, type, scroll, wait
+        self.slow_head = nn.Linear(hidden_dim, 4)
+        self.thinking_slots = nn.Parameter(torch.randn(1, 8, hidden_dim))
+        self.distill_proj = nn.Linear(hidden_dim, hidden_dim)
+
+    def forward(self, screenshot_emb):
+        with torch.no_grad():
+            hidden = self.backbone(screenshot_emb)  # [B, seq_len, D]
+
+        # Fast path: append thinking slots, read action from last slot
+        fast_input = torch.cat([hidden, self.thinking_slots], dim=1)
+        fast_hidden = self.backbone.forward_no_grad(fast_input)
+        fast_action_logits = self.fast_head(fast_hidden[:, -1, :])
+
+        # Slow path: autoregressive reasoning (simplified)
+        slow_action_logits = self.slow_head(hidden[:, -1, :])
+
+        return fast_action_logits, slow_action_logits
+
+    def distill_loss(self, fast_hidden, slow_hidden):
+        """Align fast action slot with slow teacher's pre-action state."""
+        projected = self.distill_proj(fast_hidden)
+        return nn.functional.mse_loss(projected, slow_hidden.detach())
+
+    def route(self, fast_confidence: float, threshold: float = 0.7):
+        """Fast-slow collaboration: escalate if fast path is unsure."""
+        return "fast" if fast_confidence > threshold else "slow"
+```
+
+### Why This Matters For My Work
+
+The architectural pattern here — one frozen VLM backbone with a fast direct-prediction head and a slow reasoning path, plus a confidence-based router — maps directly onto industrial defect detection. In a production line setting, most X-ray or casting images are obvious pass/fail; you don't need a VLM to generate a paragraph of reasoning about a clean solder joint. A fast head that outputs "no defect" from hidden states in one forward pass would slash inference latency on the 80%+ of images that are trivially negative. For the genuinely ambiguous cases (marginal voids, subtle cracks), you'd escalate to the slow path that produces a localized rationale — useful for auto-label verification where you need the model to *explain* its judgment. The distillation trick (training the fast path to internalize the slow path's decision state without generating tokens) is the part I'd actually try to replicate with LFM2-VL or Qwen3-VL on our defect datasets, since those models are already small enough that the frozen-backbone assumption holds.
+
+## 4. When Agents Can Rewrite Model Weights
+
+[https://huggingface.co/papers/2612.44245](https://huggingface.co/papers/2612.44245) · _Demonstrates that LLM agents can directly edit model weights to improve performance, a technique potentially applicable to automated fine-tuning or correction of small VLMs for specialized defect-detection tasks._ · **Reasoning & Agents**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2027-01-01/04-when-agents-can-rewrite-model-weights.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+A frontier LLM agent, given no gradients and no access to training loops, can directly edit a model's weights to fix behavioral bugs, repair corrupted training runs, and restructure architectures — recovering 78% of lost performance on damaged RL checkpoints where a fixed repair script managed only 23%.
+
+---
+
+### Explain It Like I'm 5
+
+Imagine you have a robot that sorts blocks, but someone accidentally taught it to put red blocks in the blue bin. You can't retrain the robot from scratch, so instead you open up its little brain box and carefully twist a few wires until it starts sorting correctly again. That's basically what this paper does — except the "person" doing the twisting is another robot (a big language model) that looks at the broken robot's brain, figures out which wires are wrong, and tweaks them. It works surprisingly well for fixing bad habits and broken training, but it's still bad at making the robot actually smarter.
+
+---
+
+### Jargon Buster
+
+- **MATH-500** — A benchmark of 500 competition-level math problems used to evaluate LLM reasoning; the paper uses it to show that previously reported gains from weight editing were largely an artifact of fixing a repetition bug rather than genuine reasoning improvement.
+- **RL run** — A reinforcement learning training run (typically RLHF or RLAIF); here the paper tests whether an agent can repair checkpoints from RL runs that were corrupted or derailed mid-training.
+- **Compliance (output rules)** — The fraction of times a model follows a specified output format constraint (e.g., "respond only in JSON"); used as the evaluation metric for format-control tasks rather than accuracy on a downstream task.
+- **Post-answer restarts** — A failure mode where a model generates an answer, then restarts and generates it again, wasting tokens and sometimes producing contradictory outputs; the paper shows editing ~1,000 weights in an 800M model nearly eliminates this behavior.
+- **Gradient-free weight editing** — The core technique of the paper: modifying a model's parameters through direct numerical edits proposed by an LLM agent, without backpropagation or any gradient signal.
+
+---
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+Prior work on automated model improvement relied on gradient-based fine-tuning or prompt engineering. But there's a gap: what if you have a checkpoint that's already trained and you want to surgically fix a specific behavioral defect — a repetition loop, a format violation, a corrupted weight from a crashed RL run — without re-running the full training pipeline? Gradient-based methods are overkill and often destroy other capabilities (catastrophic forgetting). Prompt-level fixes don't touch the model at all. The paper asks whether an LLM agent can act as a "surgeon," reading weight matrices and proposing targeted numerical edits.
+
+A secondary motivation: prior claims that agents could improve reasoning via weight editing turned out to be mostly illusory. The paper shows that the reported gains on MATH-500 were dominated by fixing a single repetition bug — once you patch that, the reasoning improvement evaporates. This is an important negative result that recalibrates expectations.
+
+**How does it solve it?**
+
+The setup is straightforward: give a frontier LLM (GPT-6.3) read access to a target model's weights (as serialized tensors), plus a description of the desired behavior change. The agent inspects weight patterns, hypothesizes which layers/neurons are responsible for the failure mode, and proposes numerical deltas. These edits are applied directly — no optimizer, no loss function, no backprop. The agent iterates: apply edit, evaluate on a small probe set, adjust.
+
+For format compliance, the agent achieves 95.6% adherence across five output rules on models up to several billion parameters. For repairing damaged RL checkpoints, it recovers 78.2% of lost score across twelve runs, compared to 23.5% from a fixed heuristic script — suggesting the agent's ability to diagnose *what went wrong* is the key advantage over canned repair procedures. The repetition-bug fix required editing roughly 1,000 weights in an 800M model. Notably, this capability did not exist in the prior generation (GPT-5.6 failed almost completely), suggesting it emerged from improvements in the agent's ability to reason about numerical tensor patterns.
+
+**Minimal code sketch**
+
+```python
+import torch
+from your_llm_agent import Agent  # frontier LLM with tensor I/O access
+
+def gradient_free_edit(target_model, agent, diagnosis_prompt, probe_fn, max_iters=10):
+    """
+    Agent directly edits model weights based on textual diagnosis.
+    No gradients, no optimizer — just proposed numerical deltas.
+    """
+    weights = {k: v.clone() for k, v in target_model.state_dict().items()}
+    
+    for iteration in range(max_iters):
+        # Agent inspects current weights and proposes edits
+        edit_plan = agent.propose_edits(
+            weights=weights,
+            task=diagnosis_prompt,  # e.g., "eliminate post-answer restarts"
+            history=edit_history
+        )
+        
+        # Apply proposed deltas (agent outputs layer + sparse index + value)
+        for edit in edit_plan:
+            layer, indices, deltas = edit.layer, edit.indices, edit.deltas
+            weights[layer][indices] += deltas
+        
+        # Evaluate on probe set
+        target_model.load_state_dict(weights)
+        score = probe_fn(target_model)
+        edit_history.append((edit_plan, score))
+        
+        if score >= target_score:
+            break
+    
+    return target_model, weights
+```
+
+---
+
+### Why This Matters For My Work
+
+The most directly applicable finding is the repair of damaged training runs — in my context, if a fine-tuning run on a small VLM (say LFM2-VL for casting defect detection) diverges or overfits mid-training, an agent that can diagnose and patch the checkpoint could save hours of retraining. The format-compliance result is also relevant: getting a VLM to output bounding boxes in a strict schema without retraining is a persistent annoyance in auto-label pipelines. That said, the reasoning-improvement negative result is a useful calibration — don't expect this technique to make your defect-detection model smarter about *what* it sees, only better at *how* it behaves. The connection to segmentation (SAM3) is more speculative since those models have very different weight structures, but the general principle of surgical behavioral patching is worth watching.
+
+## 5. VisionCoder: Reinforcing Physical Understanding by Reconstructing the World as Executable Code
+
+[https://huggingface.co/papers/2612.48731](https://huggingface.co/papers/2612.48731) · _VisionCoder's method of reinforcing physical understanding in MLLMs by reconstructing scenes as executable code offers a concrete training paradigm transferable to improving VLM spatial reasoning for defect localization._ · **Multimodal Learning**
+
+[▶ Interactive explainer: step through the pipeline](explainers/2027-01-01/05-visioncoder-reinforcing-physical-underst.html){target="_blank"} · _auto-generated, code not run_
+
+### The One-Sentence Version
+
+VisionCoder trains a multimodal LLM to reconstruct observed physical scenes as executable simulation code, using physics-engine verification as a free, label-free reward signal for grounding spatial and dynamic understanding.
+
+---
+
+### Explain It Like I'm 5
+
+Imagine you watch someone build a tower of blocks. Instead of just saying "that's a tower," you try to *write instructions* that would rebuild the exact same tower — same block sizes, same order, same wobbles. Then you run your instructions in a toy world and see if the tower actually stands up or falls over. If it falls, you know you misunderstood something about how the blocks fit together, so you fix your instructions. The more you practice this, the better you get at truly understanding how things are built and why they move the way they do — without anyone having to quiz you.
+
+---
+
+### Jargon Buster
+
+- **MLLM (Multimodal Large Language Model)** — An LLM that accepts both text and images (or video) as input; here it's the model being trained to output simulation code from visual observations.
+- **Code as Generator** — The paper's core paradigm: instead of generating text or pixel outputs, the model generates executable simulation programs as its representation of a scene.
+- **Executable simulation program** — A self-contained piece of code (e.g., using a physics engine API) that, when run, reconstructs the geometry, appearance, and dynamics of a real-world 3D object or scene.
+- **Physics engine verification** — Running the generated code inside a physics simulator (e.g., PyBullet, MuJoCo) to check whether the reconstructed object behaves plausibly under forces and interactions.
+- **Agentic robot training** — The prior approach of training models through robot-environment interaction loops; VisionCoder positions itself as a scalable alternative that avoids embodiment-specific coupling.
+- **Embodiment** — The specific physical form (robot arm type, sensor configuration, etc.) an agent uses to interact with the world; VisionCoder sidesteps this entirely.
+
+---
+
+### Explain It Like I'm a Data Scientist
+
+**What problem does it solve?**
+
+MLLMs are decent at describing what they see but weak at *reasoning about physical interactions* — why something falls, how objects occlude each other, what forces are at play. The two existing training paradigms for closing this gap each have a fatal flaw: physical QA training (show the model a video, ask "what happens next?") scales cheaply but never requires the model to actually *do* anything physical, so it learns superficial correlations. Agentic robot training forces real interaction but ties supervision to a specific robot body, scene layout, and task distribution — it doesn't generalize and doesn't scale beyond whatever hardware rig you have.
+
+The gap is a training signal that demands genuine physical understanding without requiring a physical robot or human-annotated interaction labels.
+
+**How does it solve it?**
+
+VisionCoder's trick is to make the model *write code* that reconstructs a 3D scene from video as an executable simulation program — specifying object geometry, material properties, initial conditions, and then letting a physics engine run the forward simulation. The reward signal comes from comparing the simulated outcome (trajectory, collision behavior, final state) against the real observed outcome. If the generated code produces a physically implausible result, the model gets penalized. This is essentially RL with a physics-grounded reward, but the "environment" is just a simulator running the model's own code, so you only need 3D assets and video — no human interaction labels, no robot.
+
+The training loop is: (1) observe video of a physical scene, (2) generate candidate simulation code, (3) execute in a physics engine, (4) score against ground-truth dynamics, (5) reinforce with policy gradient (e.g., GRPO or similar). The model learns to internalize physical priors — gravity, friction, rigidity, momentum — because those are the only way to produce code that passes verification.
+
+**Minimal code sketch**
+
+```python
+import torch
+from your_physics_engine import SimulationWorld  # e.g., PyBullet wrapper
+
+def visioncoder_training_step(model, video_frames, gt_trajectories, optimizer):
+    # 1. Encode observed video into latent representation
+    visual_embedding = model.encode_video(video_frames)
+
+    # 2. Generate candidate simulation code (autoregressive)
+    sim_code = model.generate_code(visual_embedding)  # e.g., "create_box(mass=2.0, ...)"
+
+    # 3. Execute generated code in physics engine
+    world = SimulationWorld()
+    try:
+        exec(sim_code, {"world": world})
+        simulated_trajectories = world.run(steps=200)
+    except ExecutionError:
+        reward = -1.0  # code didn't even run
+        return -reward
+
+    # 4. Score: compare simulated vs. ground-truth dynamics
+    reward = compute_trajectory_similarity(simulated_trajectories, gt_trajectories)
+
+    # 5. Policy gradient update (simplified — actual impl uses GRPO/PPO)
+    loss = -reward * model.log_prob(sim_code)
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad()
+
+    return reward
+```
+
+---
+
+### Why This Matters For My Work
+
+The connection to my defect-detection and VLM fine-tuning work is real but partial. VisionCoder's core insight — that *generating executable structure* from visual input and verifying it against physical ground truth produces a scalable, label-free training signal — is directly transferable to improving spatial reasoning in my small local VLMs. Specifically, if I could train a VLM to reconstruct a casting's internal geometry as a parametric model (or a defect region as a segmentation mask that passes geometric consistency checks), that becomes a self-supervised objective for better localization without needing more human-verified annotations. The physics-engine verification loop is less applicable to X-ray imaging (no gravity to simulate), but the broader pattern of "generate structured output → verify against cheap automated checks → reinforce" maps cleanly onto auto-label verification pipelines where you can programmatically check whether a predicted defect boundary is geometrically plausible given the image.
